@@ -1,7 +1,7 @@
 # Hand-over: working on rcfd-openfoam13 in a new chat
 
 Read this first, then `docs/manual.md` (Part 3 explains how rCFD works, Part 1 how the package is
-used, Part 2 what was built and why). State of this note: 20 November 2026, package release r7.
+used, Part 2 what was built and why). State of this note: 27 November 2026, package release r7.
 
 ## What this repository is
 
@@ -46,6 +46,20 @@ formats of manual 3.3 can be replayed by `rcfd_run`. For data that are not a flu
 particle trajectories) the shifts can be built directly: source cell and target cell of every
 particle over one frame interval, with weights. The topology files need a mesh (cells, faces,
 neighbours, volumes, centres).
+
+## Cases so far (one chat per case from November 2026)
+
+| Case | Where | State |
+| --- | --- | --- |
+| GF25 fluidised bed, batch layering granulation | `tutorial/GF25_fluidized/`; cluster `.../GF25_fluidizedbed_of13/` | databases at 15 to 40 kg (5 ms); 15 kg also at 10, 15, 20, 25 ms from one recording; batch in stages validated against the 30 kg/h samples; study of the frame interval running |
+| Lattice `fischerK_of13` (16 million cells, steady flow, reactions) | `tutorial/fischerK_of13/` | recorded and run on the cluster: job 1 flow, job 2 recording and rCFD run (`README.txt`, `README_job2.txt`) |
+| Small test cases | `tutorial/fluidisedBed`, `latticeReactions`, `aeratedStirredTank` | regression tests, see below |
+
+A new lattice or TPMS geometry follows `fischerK_of13`: steady single-phase flow first, then a
+recording on the frozen flow (`system.record/`, solver `functions`, two frames, fixed time step
+that divides the frame interval) and the rCFD run. `job2_rcfd.sbatch` expects `system.record/`,
+`rCFD/rCFD_user_prep.h` and `rCFD/rCFD_user_run.h`, `processor*/<last iteration>/phi`, and as many
+tasks as processor folders; its `--chdir` line is the path of the old case and must be changed.
 
 ## Building and testing
 
