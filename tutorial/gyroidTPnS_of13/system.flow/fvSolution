@@ -1,0 +1,64 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      fvSolution;
+}
+// Linear solvers, tolerances and relaxation of system/fvSolution of the v2406 case.
+
+solvers
+{
+    p
+    {
+        solver          GAMG;
+        smoother        GaussSeidel;
+        tolerance       1e-7;
+        relTol          0.1;
+    }
+
+    Phi                             // potentialFoam: start field of the flow
+    {
+        $p;
+    }
+
+    "(U|k|omega)"
+    {
+        solver          smoothSolver;
+        smoother        GaussSeidel;
+        tolerance       1e-8;
+        relTol          0.1;
+        nSweeps         1;
+    }
+}
+
+// The solver modules of OpenFOAM-13 read their controls from PIMPLE, also for a steady case
+// (SIMPLE in v2406): the run stops when the initial residuals fall below residualControl.
+PIMPLE
+{
+    nNonOrthogonalCorrectors 2;
+
+    residualControl
+    {
+        p               1e-05;
+        U               1e-07;
+    }
+}
+
+potentialFlow
+{
+    nNonOrthogonalCorrectors 10;
+}
+
+relaxationFactors
+{
+    fields
+    {
+        p               0.3;
+    }
+    equations
+    {
+        U               0.7;
+        k               0.4;
+        omega           0.4;
+    }
+}

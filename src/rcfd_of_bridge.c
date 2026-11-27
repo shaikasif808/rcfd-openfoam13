@@ -364,32 +364,52 @@ static void bridge_copy_mesh(of_topo_t *T, const rcfd_of_mesh_t *m)
 static void bridge_check_corona(const of_topo_t *T)
 {
     double  *loc, *glob, sum_a[3] = {0.0, 0.0, 0.0}, g_sum_a[3], abs_a = 0.0, g_abs_a = 0.0;
-    int     i, d, bad = 0, g_bad = 0, *used, unused = 0, g_unused = 0;
+    int     i, d, m, g0, io = 0, ic = 0, bad = 0, g_bad = 0, *used, unused = 0, g_unused = 0;
+    int     n_own = N_TRUE(T), n_cor = T->n_cells - T->n_int, *ord_own, *ord_cor;
     long long n_pf = T->n_fext, g_n_pf = 0;
-    size_t  n = (size_t)of_n_cells_global;
 
-    loc  = (double*)calloc(4 * n, sizeof(double));
-    glob = (double*)calloc(4 * n, sizeof(double));
+    /* centre and volume of every cell from its owner, in blocks of global cell numbers (r8) */
+    loc  = (double*)calloc(4 * (size_t)OF_GID_CHUNK, sizeof(double));
+    glob = (double*)calloc(4 * (size_t)OF_GID_CHUNK, sizeof(double));
 
     if(loc == NULL || glob == NULL) of_abort("out of memory (corona check)");
 
-    for(i = 0; i < N_TRUE(T); i++){
+    ord_own = of_order_by_gid(T->gid, 0, n_own);
+    ord_cor = of_order_by_gid(T->gid, T->n_int, T->n_cells);
 
-        for(d = 0; d < 3; d++) loc[4 * (size_t)T->gid[i] + d] = T->x[3 * i + d];
+    for(g0 = 0; g0 < of_n_cells_global; g0 += m){
 
-        loc[4 * (size_t)T->gid[i] + 3] = T->vol[i];
+        m = (of_n_cells_global - g0 < OF_GID_CHUNK) ? of_n_cells_global - g0 : OF_GID_CHUNK;
+
+        memset(loc, 0, 4 * (size_t)m * sizeof(double));
+
+        while(io < n_own && T->gid[ord_own[io]] < g0 + m){
+
+            i = ord_own[io];
+
+            for(d = 0; d < 3; d++) loc[4 * (size_t)(T->gid[i] - g0) + d] = T->x[3 * i + d];
+
+            loc[4 * (size_t)(T->gid[i] - g0) + 3] = T->vol[i];
+
+            io++;
+        }
+
+        MPI_Allreduce(loc, glob, 4 * m, MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
+
+        while(ic < n_cor && T->gid[ord_cor[ic]] < g0 + m){
+
+            const double *g;
+
+            i = ord_cor[ic];
+            g = &glob[4 * (size_t)(T->gid[i] - g0)];
+
+            if(g[0] != T->x[3 * i] || g[1] != T->x[3 * i + 1] || g[2] != T->x[3 * i + 2] || g[3] != T->vol[i]) bad++;
+
+            ic++;
+        }
     }
 
-    MPI_Allreduce(loc, glob, (int)(4 * n), MPI_DOUBLE, MPI_SUM, MPI_COMM_WORLD);
-
-    for(i = T->n_int; i < T->n_cells; i++){
-
-        const double *g = &glob[4 * (size_t)T->gid[i]];
-
-        if(g[0] != T->x[3 * i] || g[1] != T->x[3 * i + 1] || g[2] != T->x[3 * i + 2] || g[3] != T->vol[i]) bad++;
-    }
-
-    free(loc); free(glob);
+    free(loc); free(glob); free(ord_own); free(ord_cor);
 
     /* every corona cell must be c1 of a partition face */
     used = (int*)calloc((size_t)T->n_cells, sizeof(int));
@@ -480,14 +500,13 @@ static void bridge_write_topo(const of_topo_t *T_prep)
 
     /* cell_rank.bin: int32 rank of every cell of the whole mesh (for post-processing) */
     {
-        int32_t *loc  = (int32_t*)calloc((size_t)of_n_cells_global, sizeof(int32_t));
-        int32_t *glob = (int32_t*)calloc((size_t)of_n_cells_global, sizeof(int32_t));
+        int32_t *loc  = (int32_t*)calloc((size_t)OF_GID_CHUNK, sizeof(int32_t));
+        int32_t *glob = (int32_t*)calloc((size_t)OF_GID_CHUNK, sizeof(int32_t));
+        int     *ord  = of_order_by_gid(T->gid, 0, T->n_int), io = 0, m, g0;
 
         if(loc == NULL || glob == NULL) of_abort("out of memory (cell ranks)");
 
-        for(i = 0; i < T->n_int; i++) loc[T->gid[i]] = (int32_t)of_rank;
-
-        MPI_Allreduce(loc, glob, of_n_cells_global, MPI_INT32_T, MPI_SUM, MPI_COMM_WORLD);
+        f = NULL;
 
         if(of_rank == 0){
 
@@ -496,13 +515,25 @@ static void bridge_write_topo(const of_topo_t *T_prep)
             f = fopen(name, "wb");
 
             if(f == NULL) of_abort("cannot write '%s': %s", name, strerror(errno));
-
-            if(of_fwrite_le(glob, sizeof(int32_t), (size_t)of_n_cells_global, f) != (size_t)of_n_cells_global) of_abort("error while writing '%s'", name);
-
-            fclose(f);
         }
 
-        free(loc); free(glob);
+        /* in blocks of global cell numbers (r8): no rank holds the whole list */
+        for(g0 = 0; g0 < of_n_cells_global; g0 += m){
+
+            m = (of_n_cells_global - g0 < OF_GID_CHUNK) ? of_n_cells_global - g0 : OF_GID_CHUNK;
+
+            memset(loc, 0, (size_t)m * sizeof(int32_t));
+
+            while(io < T->n_int && T->gid[ord[io]] < g0 + m){ loc[T->gid[ord[io]] - g0] = (int32_t)of_rank; io++; }
+
+            MPI_Allreduce(loc, glob, m, MPI_INT32_T, MPI_SUM, MPI_COMM_WORLD);
+
+            if(of_rank == 0 && of_fwrite_le(glob, sizeof(int32_t), (size_t)m, f) != (size_t)m) of_abort("error while writing '%s'", name);
+        }
+
+        if(of_rank == 0) fclose(f);
+
+        free(loc); free(glob); free(ord);
     }
 
     if(of_rank == 0){

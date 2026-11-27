@@ -405,6 +405,241 @@ int prep_shift_from_interfaces(rCFD_type* rcfd,
     return -1;
 }
 
+/* ----------------------------------------------------------------------------------------
+ * TUHH 11/2026 (r8): nearest cell centre of this node through a uniform grid of bins.
+ *
+ * prep_shift_from_displacement_fields looked for the nearest cell of a point by a loop over all
+ * cells of the node, for every cell whose origin is not in its next-neighbour cells: the work grew
+ * with the square of the cells per node (hours for a million cells per node). The grid gives the
+ * same cell: the nearest centre among the cells that hold the phase, the lowest cell index where
+ * two centres are equally near, and only if it is nearer than a given limit.
+ *
+ * The environment variable RCFD_PREP_BRUTE_FORCE=1 brings the loops over all cells back (to
+ * compare results).
+ * -------------------------------------------------------------------------------------- */
+typedef struct {
+    void    *owner;             /* rCFD instance the grid was built for */
+    double  **x;                /* its array of cell centres */
+    int     n_cells;            /* number of internal cells */
+    double  min[3], h;          /* lowest corner and bin width */
+    int     nb[3];              /* bins per direction */
+    int     *head;              /* [number of bins + 1]: first entry of every bin in list */
+    int     *list;              /* cell indices bin by bin, rising within a bin */
+} prep_grid_type;
+
+#define PREP_GRID_SLOTS 8
+
+static prep_grid_type prep_grid[PREP_GRID_SLOTS];
+static int prep_grid_next_slot = 0;
+
+static int prep_grid_use_brute_force(void)
+{
+    static int flag = -1;
+
+    if(flag < 0){ const char *e = getenv("RCFD_PREP_BRUTE_FORCE"); flag = (e != NULL && e[0] == '1') ? 1 : 0; }
+
+    return flag;
+}
+
+static long prep_grid_bin_coord(const prep_grid_type *g, const double *x, int d)
+{
+    double q = floor((x[d] - g->min[d]) / g->h);
+
+    if(!(q == q)) q = 0.0;
+    if(q < -1.0e9) q = -1.0e9;
+    if(q >  1.0e9) q =  1.0e9;
+
+    return (long)q;
+}
+
+static long prep_grid_bin_of_cell(const prep_grid_type *g, const double *x)
+{
+    long c[3];
+    int  d;
+
+    for(d = 0; d < 3; d++){
+
+        c[d] = prep_grid_bin_coord(g, x, d);
+
+        if(c[d] < 0) c[d] = 0;
+        if(c[d] > (long)g->nb[d] - 1) c[d] = (long)g->nb[d] - 1;
+    }
+
+    return (c[2] * g->nb[1] + c[1]) * g->nb[0] + c[0];
+}
+
+static prep_grid_type *prep_grid_get(rCFD_type *rcfd, int i_layer, int n_cells)
+{
+#if RP_NODE
+    prep_grid_type *g = NULL;
+    double  max[3], vol = 1.0, ext;
+    long    n_bins, b;
+    int     i, d, k, *count;
+
+    for(k = 0; k < PREP_GRID_SLOTS; k++){
+
+        if(prep_grid[k].owner == (void*)rcfd && prep_grid[k].x == _C(i_layer).x && prep_grid[k].n_cells == n_cells)
+            return &prep_grid[k];
+    }
+
+    g = &prep_grid[prep_grid_next_slot];
+
+    prep_grid_next_slot = (prep_grid_next_slot + 1) % PREP_GRID_SLOTS;
+
+    free(g->head); free(g->list);
+
+    g->owner = (void*)rcfd; g->x = _C(i_layer).x; g->n_cells = n_cells; g->head = NULL; g->list = NULL;
+
+    for(d = 0; d < 3; d++){ g->min[d] = DBL_MAX; max[d] = -DBL_MAX; }
+
+    for(i = 0; i < n_cells; i++){
+
+        for(d = 0; d < 3; d++){
+
+            if(_C(i_layer).x[i][d] < g->min[d]) g->min[d] = _C(i_layer).x[i][d];
+            if(_C(i_layer).x[i][d] > max[d])    max[d]    = _C(i_layer).x[i][d];
+        }
+    }
+
+    /* about four cells per bin; directions without extent (2D) get one bin */
+    k = 0;
+
+    for(d = 0; d < 3; d++){ ext = max[d] - g->min[d]; if(ext > 0.0){ vol *= ext; k++; } }
+
+    g->h = (k > 0 && n_cells > 0) ? pow(4.0 * vol / (double)n_cells, 1.0 / (double)k) : 1.0;
+
+    if(!(g->h > 0.0)) g->h = 1.0;
+
+    for(;;){
+
+        n_bins = 1;
+
+        for(d = 0; d < 3; d++){
+
+            ext = max[d] - g->min[d];
+
+            g->nb[d] = (ext > 0.0) ? (int)(ext / g->h) + 1 : 1;
+
+            n_bins *= g->nb[d];
+        }
+
+        if(n_bins <= 4L * (long)n_cells + 64L) break;
+
+        g->h *= 1.26;       /* thin, long boxes: fewer bins */
+    }
+
+    g->head = (int*)calloc((size_t)(n_bins + 1), sizeof(int));
+    g->list = (int*)malloc((size_t)(n_cells > 0 ? n_cells : 1) * sizeof(int));
+    count   = (int*)calloc((size_t)n_bins, sizeof(int));
+
+    for(i = 0; i < n_cells; i++) g->head[prep_grid_bin_of_cell(g, _C(i_layer).x[i]) + 1]++;
+
+    for(b = 0; b < n_bins; b++) g->head[b + 1] += g->head[b];
+
+    for(i = 0; i < n_cells; i++){       /* rising cell index: every bin is sorted */
+
+        b = prep_grid_bin_of_cell(g, _C(i_layer).x[i]);
+
+        g->list[g->head[b] + count[b]++] = i;
+    }
+
+    free(count);
+
+    return g;
+#else
+    return NULL;
+#endif
+}
+
+/* nearest cell of the node to the point x among the cells holding phase i_phase, if its squared
+ * distance is below limit_sq; the lowest index among equally near cells; -1 if there is none */
+static int prep_grid_nearest(rCFD_type *rcfd, int i_layer, int i_phase, const prep_grid_type *g,
+                             const double *x, double limit_sq, double *dist_sq_out)
+{
+#if RP_NODE
+    const double cutoff = rcfd->Solver_Dict->vof_cutoff_limit;
+    double  best_sq = limit_sq, d_sq, reach;
+    long    p[3], lo[3], hi[3], ix, iy, iz, k, k_max = 0, k0 = 0, b;
+    int     best = -1, d, e, c, on_x, on_y, on_z;
+
+    for(d = 0; d < 3; d++){
+
+        long far_lo, far_hi;
+
+        p[d] = prep_grid_bin_coord(g, x, d);
+
+        far_lo = p[d];                          /* rings from the bin of x to the first bin */
+        far_hi = (long)g->nb[d] - 1 - p[d];     /* and to the last bin of this direction     */
+
+        if(-far_lo > k0) k0 = -far_lo;          /* x outside the grid: first ring that touches it */
+        if(-far_hi > k0) k0 = -far_hi;
+        if(far_lo > k_max) k_max = far_lo;
+        if(far_hi > k_max) k_max = far_hi;
+    }
+
+    for(k = k0; k <= k_max; k++){
+
+        /* the rings below k are done (or hold no bin): every cell left is in a ring >= k, that is
+         * at least (k - 1) bin widths away from x. Strictly nearer than that: nothing can beat or
+         * equal the best cell. */
+        if(k >= 2){
+
+            reach = (double)(k - 1) * g->h * (1.0 - 1.0e-9);     /* margin for rounding of the bin index */
+
+            if(best_sq < reach * reach) break;
+        }
+
+        for(d = 0; d < 3; d++){
+
+            lo[d] = p[d] - k; if(lo[d] < 0) lo[d] = 0;
+            hi[d] = p[d] + k; if(hi[d] > (long)g->nb[d] - 1) hi[d] = (long)g->nb[d] - 1;
+        }
+
+        for(ix = lo[0]; ix <= hi[0]; ix++){
+
+            on_x = (ix - p[0] == k || p[0] - ix == k);
+
+            for(iy = lo[1]; iy <= hi[1]; iy++){
+
+                on_y = (iy - p[1] == k || p[1] - iy == k);
+
+                for(iz = lo[2]; iz <= hi[2]; iz++){
+
+                    on_z = (iz - p[2] == k || p[2] - iz == k);
+
+                    if(!on_x && !on_y && !on_z){
+
+                        /* inside the ring: go on at its far side in z, if that is in the grid */
+                        if(iz < p[2] + k && p[2] + k <= hi[2]){ iz = p[2] + k - 1; continue; }
+
+                        break;
+                    }
+
+                    b = (iz * g->nb[1] + iy) * g->nb[0] + ix;
+
+                    for(e = g->head[b]; e < g->head[b + 1]; e++){
+
+                        c = g->list[e];
+
+                        if(!(_C(i_layer).vof[0][c][i_phase] > cutoff)) continue;
+
+                        d_sq = cell2point_distance_sq(rcfd, i_layer, c, x);
+
+                        if(d_sq < best_sq || (d_sq == best_sq && best >= 0 && c < best)){ best_sq = d_sq; best = c; }
+                    }
+                }
+            }
+        }
+    }
+
+    if(best >= 0 && dist_sq_out != NULL) *dist_sq_out = best_sq;
+
+    return best;
+#else
+    return -1;
+#endif
+}
+
 /**
  * @brief creates per-node lists of primary cell-to-cell shifts from displacement fields (only RCFD_MODE_PREPARATION)
  *
@@ -439,7 +674,14 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
 
     C2C_Shift_type prim_shifts_not_found, global_prim_shifts_not_found;
 
+    /* TUHH r8: grid of bins for the nearest-cell searches (NULL: loops over all cells) */
+    const prep_grid_type *grid = (moving_geometry_on || prep_grid_use_brute_force()) ? NULL : prep_grid_get(rcfd, i_layer, int_cell_count);
+
 #endif
+
+    struct timespec prep_search_t0;
+
+    clock_gettime(CLOCK_MONOTONIC, &prep_search_t0);
 
     // allocate and init local vars, set valid_shifts_count to zero, event. update bounding box
     {
@@ -534,7 +776,11 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
 
                 c0_min_dist = -1;
 
-                for(i_cell2 = 0; i_cell2 < int_cell_count; i_cell2++){
+                if(grid != NULL){     /* TUHH r8 */
+
+                    c0_min_dist = prep_grid_nearest(rcfd, i_layer, i_phase, grid, x_displ, DBL_MAX, &min_dist_sq);
+                }
+                else for(i_cell2 = 0; i_cell2 < int_cell_count; i_cell2++){
 
                     if(_C(i_layer).vof[0][i_cell2][i_phase] > rcfd->Solver_Dict->vof_cutoff_limit){
 
@@ -584,7 +830,43 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
         }
     }
 
-    global_prim_shifts_not_found_count = PRF_GISUM1(prim_shifts_not_found_count);
+    /* TUHH r8: the origins not found on their own process are handed to the other processes in
+     * rounds. Every process holds the list of a round (96 bytes per entry): in one piece, as
+     * before, that is several GB per process on a mesh of 100 million cells. A round takes about
+     * RCFD_PREP_ASK_CHUNK entries in total (default 4 million). The entries of a process keep
+     * their order, so the shifts are created in the same order as with one round. */
+    {
+    int     ask_done = 0, ask_now, ask_round;
+    C2C_Shift_type ask_part;
+
+    {
+        const char *e = getenv("RCFD_PREP_ASK_CHUNK");
+        double chunk = (e != NULL && atof(e) >= 1.0) ? atof(e) : 4.0e6;
+
+        ask_round = (int)(chunk / (double)compute_node_count);
+
+        if(ask_round < 1) ask_round = 1;
+    }
+
+    for(;;){
+
+    ask_now = prim_shifts_not_found_count - ask_done;
+
+    if(ask_now > ask_round) ask_now = ask_round;
+
+    ask_part = prim_shifts_not_found;       /* the next ask_now entries of this process */
+
+    if(ask_now > 0){
+
+        ask_part.c0 += ask_done;        ask_part.node0 += ask_done;
+        ask_part.c1 += ask_done;        ask_part.node1 += ask_done;
+        ask_part.w0 += ask_done;        ask_part.dist_sq += ask_done;
+        ask_part.c0_coords += ask_done; ask_part.displ += ask_done;
+    }
+
+    global_prim_shifts_not_found_count = PRF_GISUM1(ask_now);
+
+    if(global_prim_shifts_not_found_count < 1) break;
 
     // try to find remaining prim shifts on other nodes
     if(global_prim_shifts_not_found_count > 0){
@@ -597,8 +879,8 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
                                  RCFD_SHIFT_TYPE_PREPARATION);
 
             parallel_gatherv0_shifts(rcfd,
-                                    &prim_shifts_not_found,
-                                     prim_shifts_not_found_count,
+                                    &ask_part,
+                                     ask_now,
                                     &global_prim_shifts_not_found,
                                      RCFD_SHIFT_TYPE_PREPARATION);
 
@@ -626,7 +908,11 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
 
                         c0_min_dist = -1;
 
-                        for(i_cell = 0; i_cell < int_cell_count; i_cell++){
+                        if(grid != NULL){     /* TUHH r8 */
+
+                            c0_min_dist = prep_grid_nearest(rcfd, i_layer, i_phase, grid, x_displ, min_dist_sq, &min_dist_sq);
+                        }
+                        else for(i_cell = 0; i_cell < int_cell_count; i_cell++){
 
                             if(_C(i_layer).vof[0][i_cell][i_phase] > rcfd->Solver_Dict->vof_cutoff_limit){
 
@@ -731,6 +1017,14 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
 
     }
 
+    free_lists_of_shift(rcfd, &global_prim_shifts_not_found);
+    shift_initialize_lists(rcfd, &global_prim_shifts_not_found);
+
+    ask_done += ask_now;
+
+    }   /* rounds */
+    }
+
     // free local vars
     {
         free(cell_length);
@@ -738,6 +1032,39 @@ int prep_shift_from_displacement_fields(rCFD_type* rcfd, int i_layer, int i_phas
 
         free_lists_of_shift(rcfd, &prim_shifts_not_found);
         free_lists_of_shift(rcfd, &global_prim_shifts_not_found);
+    }
+
+    /* TUHH r8: one line on where the origins were found and how long the search took: for the first
+     * two calls, for every call with RCFD_PREP_SEARCH_REPORT=1 */
+    {
+        static int n_report = 0;
+
+        const char *e = getenv("RCFD_PREP_SEARCH_REPORT");
+
+        if(n_report < 2 || (e != NULL && e[0] == '1')){
+
+            struct timespec t_end;
+            double  t_max;
+            int     n_nnb, n_all, n_out, n_in;
+
+            clock_gettime(CLOCK_MONOTONIC, &t_end);
+
+            t_max = PRF_GRHIGH1((double)(t_end.tv_sec - prep_search_t0.tv_sec) + 1.0e-9 * (double)(t_end.tv_nsec - prep_search_t0.tv_nsec));
+            n_nnb = PRF_GISUM1(prim_shifts_next_neigh_cell_count);
+            n_all = PRF_GISUM1(prim_shifts_all_cell_count);
+            n_out = PRF_GISUM1(prim_shifts_not_found_count);
+            n_in  = PRF_GISUM1(prim_shifts_from_other_nodes_count);
+
+            if(myid == 0){
+
+                printf("rCFD prep: origin of the cells, phase %d: %d in the cell or its neighbours, %d by search on the same process (%s), "
+                       "%d asked on the other processes (%d answers), %.1f s\n",
+                       i_phase, n_nnb, n_all, (grid != NULL) ? "bins" : "all cells", n_out, n_in, t_max);
+                fflush(stdout);
+            }
+        }
+
+        n_report++;
     }
 
     if(LOCAL_DEBUG){

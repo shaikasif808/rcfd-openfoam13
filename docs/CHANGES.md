@@ -2,6 +2,32 @@
 
 Newest first. One entry per piece of work: date, topic, files, what changed, tested / not tested.
 
+## 2026-11-27  Release r8: recording on a mesh of 100 million cells; gyroid pipe case (granulation chat)
+
+- `lib/rCFD_prepare.h` (`prep_shift_from_displacement_fields`): the nearest cell of an origin that
+  is not among the next-neighbour cells is found through a grid of bins (`prep_grid_get`,
+  `prep_grid_nearest`) instead of a loop over all cells of the process; the origins handed to the
+  other processes go in rounds of about 4 million entries instead of one list on every process
+  (96 bytes per entry). One line per call in the log for the first two calls. Environment:
+  `RCFD_PREP_BRUTE_FORCE=1` (old loops), `RCFD_PREP_ASK_CHUNK=<entries>`,
+  `RCFD_PREP_SEARCH_REPORT=1` (line for every call). Moving meshes keep the old loops.
+- `src/rcfd_of_common.h` (`of_check_topo_global`, used by recording and run), `src/rcfd_of_bridge.c`
+  (`bridge_check_corona`, `cell_rank.bin`): the checks over the whole mesh work in blocks of 2^20
+  global cell numbers. Before, every process held 80 bytes per cell of the whole mesh.
+- `tutorial/gyroidTPnS_of13/` (new): OpenFOAM-13 set-up of the 96.6 million cell gyroid pipe case
+  on its v2406 mesh: job 1 steady flow (kOmegaSST as in the v2406 case, potentialFoam start,
+  restart, clean stop before the time limit), job 2 recording only. Findings on a coarse mesh of
+  the same surface (683 000 cells): the second-order scheme set of the v2406 case diverges in
+  OpenFOAM-13 (three entries changed); without potentialFoam the first iterations diverge;
+  renumberMesh removes `cellProcAddressing` in OpenFOAM-13 and is left out; a restart after the
+  scheme switch must start with `fvSchemes_2` in place (the job script does that).
+- Tested: databases file by file the same as r7 on the fluidised bed (two phases), the periodic
+  lattice (three databases, several rounds) and the coarse gyroid mesh with 0.05 s frames (grid,
+  rounds and old loops); `rcfd_run` on the lattice database gives the same monitor. Search of one
+  frame at 171 000 cells per process: 82 s with the old loops, 0.3 s with the grid. Both job
+  scripts ran on the coarse gyroid mesh with 4 processes. Not tested: the 96.6 million cell mesh
+  and 128 processes (no cluster access from the workspace); `rcfd_run` at that size.
+
 ## 2026-11-23  Several granulation runs in one picture (granulation chat)
 
 - `py/rcfd_granulation_compare.py` (new): overlays runs or batches in stages (size, span, variance,

@@ -1,7 +1,7 @@
 # Hand-over: working on rcfd-openfoam13 in a new chat
 
 Read this first, then `docs/manual.md` (Part 3 explains how rCFD works, Part 1 how the package is
-used, Part 2 what was built and why). State of this note: 27 November 2026, package release r7.
+used, Part 2 what was built and why). State of this note: 27 November 2026, package release r8.
 
 ## What this repository is
 
@@ -53,6 +53,7 @@ neighbours, volumes, centres).
 | --- | --- | --- |
 | GF25 fluidised bed, batch layering granulation | `tutorial/GF25_fluidized/`; cluster `.../GF25_fluidizedbed_of13/` | databases at 15 to 40 kg (5 ms); 15 kg also at 10, 15, 20, 25 ms from one recording; batch in stages validated against the 30 kg/h samples; study of the frame interval running |
 | Lattice `fischerK_of13` (16 million cells, steady flow, reactions) | `tutorial/fischerK_of13/` | recorded and run on the cluster: job 1 flow, job 2 recording and rCFD run (`README.txt`, `README_job2.txt`) |
+| Gyroid pipe `gyroidTPnS_UCS10mm_70p_Re473_extendedOutlet` (96.6 million cells, steady flow) | `tutorial/gyroidTPnS_of13/`; mesh in the v2406 case folder | set-up delivered 27 Nov (job 1 flow, job 2 recording, r8); tested on a coarse mesh of the same surface only; `rCFD_user_run.h` not yet written for its patches (manual 1.12) |
 | Small test cases | `tutorial/fluidisedBed`, `latticeReactions`, `aeratedStirredTank` | regression tests, see below |
 
 A new lattice or TPMS geometry follows `fischerK_of13`: steady single-phase flow first, then a
@@ -106,8 +107,9 @@ Chats do not see each other. The repository is the only shared state.
 - The shift is not exactly conservative; the library corrects global balances per field. Fields
   that depend on each other (moments) must be corrected together in the header.
 - Interpolation between a source cell and its face neighbours only; short frame intervals over-mix.
-- Source search of the recording is brute force per rank (minutes per frame for 250 000 cells per
-  rank). Recording memory about 75 bytes per cell of the whole mesh on every rank.
+- From r8 the source search of the recording uses a grid of bins and the recording holds no array
+  over the whole mesh. `rcfd_run` still gathers snapshots on rank 0 and reads the topology as text:
+  not tried above 16 million cells.
 - One database per run; several databases of the same mesh are chained with `-init` (r6). One recording can
   write several databases with different frame intervals (`extraFrameIntervals`, r7).
 - Drift and local diffusion across periodic sides are untested.

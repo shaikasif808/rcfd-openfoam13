@@ -1,0 +1,11 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      physicalProperties;
+}
+// OpenFOAM-13 name of constant/transportProperties (v2406): water, rho = 1000 kg/m3
+
+viscosityModel  constant;
+
+nu              1e-06;

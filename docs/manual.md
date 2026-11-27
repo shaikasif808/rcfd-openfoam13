@@ -858,6 +858,50 @@ Many snapshots: `sbatch --export=ALL,STEPS=1500,SNAP=10,FOAM_RESULTS=0 job2_rcfd
 
 Curves against time: the same script also draws the tables of the run (`rCFD_lattice_monitor.out`, `rCFD_lattice_profile_history.out`) into `slices/`: species at the outlet and at positions along z against time, the converted share of A and the selectivity (C + D) / (C + D + E) against time, profiles along z at six times, and maps over position and time. `--plots-only` writes only these in a few seconds, `--stations 5 10 20` sets the positions in mm, and `curves_stations.csv` holds the numbers. The values are volume averages over the cross-section, not flow-weighted.
 
+## 1.12 Fifth example: the 96.6 million cell gyroid pipe on the cluster
+
+Files: `tutorial/gyroidTPnS_of13/`, to be copied into the folder of the v2406 case (`constant/polyMesh` with the patches `inletPipe`, `outletPipe`, `latticeStructure`). Details: `README_rcfd.txt` there. Needs r8.
+
+### The case
+
+A gyroid lattice (unit cell 10 mm, 70 % open) in a pipe of 38 mm diameter and 350 mm length, water, Re 473 with the pipe diameter. The mesh comes from snappyHexMesh in v2406: 0.1 mm at the surface, five wall layers. Nothing of the v2406 case is overwritten: the jobs rename `0` and `system` once to `0.v2406` and `system.v2406` and work with copies of `0.of13`, `system.flow` and `system.record`.
+
+### Two jobs
+
+| Job | Does | Notes |
+| --- | --- | --- |
+| `job1_flow.sbatch` | `decomposePar` into 128, `checkMesh`, `potentialFoam`, steady `foamRun` | continues when submitted again; writes and stops 20 minutes before its time limit |
+| `job2_rcfd.sbatch` | copies the last flow state to time 0, records two frames of 0.01 s | stops if the flow has not converged, unless `UNCONVERGED=1` |
+
+Both are submitted in the case folder and have no `--chdir` line.
+
+### What the port from v2406 needed
+
+| Point | v2406 | OpenFOAM-13 |
+| --- | --- | --- |
+| Properties | `transportProperties`, `turbulenceProperties` | `physicalProperties`, `momentumTransport` |
+| Solver | `simpleFoam`, dictionary `SIMPLE` | `foamRun`, module `incompressibleFluid`, dictionary `PIMPLE` |
+| Scheme switch | `timeActivatedFileUpdate` with `timeVsFile` | the same function with `fileVsTime` |
+| Second-order schemes | `grad(U) leastSquares`, Laplacian `corrected`, `QUICK` for k and omega | diverged on the test mesh; `cellLimited Gauss linear 1.0`, `limited 0.5`, `limitedLinear 1` |
+| Start field | `potentialFoam` | the same; without it the first iterations diverge (uniform start velocity, k/omega = 3200 times the viscosity) |
+| `renumberMesh -parallel` | in `Allrun.bash` | left out: it removes `cellProcAddressing`, which the recording needs |
+| Restart after the scheme switch | | the job script puts `fvSchemes_2` in place: the function copies it only after the solver has read `system/fvSchemes`, and a copy within the same second is not read again |
+| Decomposition constraint `preservePatches` | in `decomposeParDict` | not in OpenFOAM-13; left out |
+
+The turbulence model acts in the inlet pipe only: on the test mesh the turbulent viscosity is 1.7 times the molecular one on average between the inlet and the first two unit cells (up to 270 times near the inlet) and below 0.02 times further downstream.
+
+### Sizes to expect
+
+Measured on a coarse mesh of the same surface (683 000 cells, 4 processes) and scaled with the number of cells; not measured on the cluster.
+
+| Quantity | Estimate for 96.6 million cells |
+| --- | --- |
+| Processor meshes | 14 GB |
+| One flow state | 8 GB |
+| Database, two frames | 45 GB, of which `data/topo` 36 GB (text) |
+| Recording, memory per process | about 2 GB (r7: about 9 GB) |
+| Flow, per iteration on 128 cores | 5 to 15 s (5 core-microseconds per cell and iteration on the test mesh) |
+
 # Part 2 — From Fluent to OpenFOAM: what was built
 
 ## 2.1 Starting point and reason
@@ -1318,6 +1362,18 @@ How to run a batch in stages: `tutorial/GF25_fluidized/README.txt`. The model is
 The library is unchanged: every database is written by its own instance, which gets its folder through `working_dir` of the file dictionary and its frame interval and number of frames through the solver dictionary, after the functions of the user header. The run program is unchanged.
 
 Tested on the small fluidised bed (6000 cells, 4 processes, 100 frames of 10 ms): the database in `data/` is file by file the same with and without further intervals and the same as recorded with r6; a 20 ms database written as a further interval is file by file the same as one written as the database of the header; `rcfd_run` and a batch in three stages run on the databases of 10, 20 and 30 ms of one recording. Periodic lattice tutorial with 20 ms in the header and 10 and 5 ms as further intervals: the outlet values of all three agree with the table of its README to the fourth digit. Not tested: a recording on the cluster, and more than three further intervals.
+
+### Release r8
+
+| Change | File | Reason |
+| --- | --- | --- |
+| The nearest cell of an origin that is not among the next-neighbour cells is found through a uniform grid of bins (about four cells per bin, searched ring by ring) instead of a loop over all cells of the process. The result is the same cell: nearest centre among the cells that hold the phase, lowest cell number on equal distance, and only if nearer than the given limit. `RCFD_PREP_BRUTE_FORCE=1` brings the loops back. | `lib/rCFD_prepare.h` | The loops grew with the square of the cells per process: 82 s per frame at 171 000 cells per process with origins about one cell away, 0.3 s with the grid. |
+| Origins that are not accepted on their own process are handed to the other processes in rounds of about 4 million entries (`RCFD_PREP_ASK_CHUNK`). The entries of a process keep their order. | `lib/rCFD_prepare.h` | Every process held the whole list (96 bytes per entry). On hexahedra about a fifth of the cells is in that list as soon as the origins leave the neighbour cells, more in thin wall layers. |
+| The checks of cell ownership, corona centres and volumes, and the file `cell_rank.bin` work in blocks of 2^20 global cell numbers. | `src/rcfd_of_common.h`, `src/rcfd_of_bridge.c` | Three arrays over the whole mesh on every process: 80 bytes per cell of the mesh, 7.7 GB per process at 96.6 million cells. |
+| One line per search in the log: how many origins were found in the cell or its neighbours, by search on the same process, how many were handed to the other processes, and the time (first two calls; `RCFD_PREP_SEARCH_REPORT=1` for all). | `lib/rCFD_prepare.h` | Shows on a large case where the time of a frame goes. |
+| Gyroid pipe case with 96.6 million cells: flow job and recording job. | `tutorial/gyroidTPnS_of13/` | Section 1.12. |
+
+Tested: the databases are file by file the same as with r7 on the small fluidised bed (two phases), on the periodic lattice with three databases and several rounds, and on a coarse mesh of the gyroid pipe (683 000 cells) with frames of 0.05 s, where 9 % of the origins are found by the search and 22 % are handed to the other processes; grid, rounds of 20 000 entries and the old loops give the same files. `rcfd_run` with the block-wise ownership check gives the same monitor on the lattice database. Not tested: a mesh of this size on the cluster; `rcfd_run` on it (the snapshot arrays on rank 0 and the topology as text are unchanged).
 
 ### What this means for existing work
 

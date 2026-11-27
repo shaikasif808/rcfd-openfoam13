@@ -1,0 +1,17 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      decomposeParDict;
+}
+// used by job 1 only if the OpenFOAM build has no scotch library
+
+numberOfSubdomains 128;
+
+method          hierarchical;
+
+hierarchicalCoeffs
+{
+    n               (4 4 8);
+    order           xyz;
+}

@@ -1,0 +1,30 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      p;
+}
+// Kinematic pressure p/rho [m2/s2], zero at the outlet
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform 0;
+
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+
+    inletPipe
+    {
+        type            zeroGradient;
+    }
+    outletPipe
+    {
+        type            fixedValue;
+        value           uniform 0;
+    }
+    latticeStructure
+    {
+        type            zeroGradient;
+    }
+}

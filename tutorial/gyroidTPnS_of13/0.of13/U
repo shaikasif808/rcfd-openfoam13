@@ -1,0 +1,32 @@
+FoamFile
+{
+    format      ascii;
+    class       volVectorField;
+    object      U;
+}
+// OpenFOAM-13 version of 0.orig/U (v2406). Mean inlet velocity = Re nu / D = 473 * 1e-06 / 0.038 m/s
+// along z, as in 0.orig/include/initialConditions.
+
+dimensions      [0 1 -1 0 0 0 0];
+
+internalField   uniform (0 0 0.012447368);
+
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+
+    inletPipe
+    {
+        type            fixedMean;          // profile of the cells next to the inlet, mean value fixed
+        meanValue       (0 0 0.012447368);
+        value           $internalField;
+    }
+    outletPipe
+    {
+        type            zeroGradient;
+    }
+    latticeStructure
+    {
+        type            noSlip;
+    }
+}

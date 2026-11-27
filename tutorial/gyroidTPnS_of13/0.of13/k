@@ -1,0 +1,33 @@
+FoamFile
+{
+    format      ascii;
+    class       volScalarField;
+    object      k;
+}
+// values of 0.orig/include/initialConditions (v2406)
+
+dimensions      [0 2 -2 0 0 0 0];
+
+internalField   uniform 9.45e-06;
+
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+
+    inletPipe
+    {
+        type            fixedValue;
+        value           $internalField;
+    }
+    outletPipe
+    {
+        type            inletOutlet;
+        inletValue      $internalField;
+        value           $internalField;
+    }
+    latticeStructure
+    {
+        type            kqRWallFunction;
+        value           $internalField;
+    }
+}

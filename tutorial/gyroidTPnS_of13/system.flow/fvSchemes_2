@@ -1,0 +1,56 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      fvSchemes;
+}
+// From iteration 200: second-order convection of the velocity (linearUpwind, as fvSchemes_2 of
+// the v2406 case). Three entries differ from that file, because its set diverged in OpenFOAM-13
+// on a coarse test mesh of this geometry within 20 iterations after the switch:
+//   grad(U)                   cellLimited Gauss linear 1.0   (was leastSquares)
+//   laplacian, snGrad         limited 0.5                    (was corrected)
+//   div(phi,k), div(phi,omega) bounded Gauss limitedLinear 1 (was Gauss QUICK)
+// and div(phi,U) is the bounded form of the same scheme (steady state).
+// The function fileUpdate1 (controlDict) copies this file to system/fvSchemes.
+
+ddtSchemes
+{
+    default         steadyState;
+}
+
+gradSchemes
+{
+    default         cellLimited Gauss linear 0.5;
+    grad(U)         cellLimited Gauss linear 1.0;
+}
+
+divSchemes
+{
+    default         none;
+
+    div(phi,U)      bounded Gauss linearUpwind grad(U);
+    div(phi,k)      bounded Gauss limitedLinear 1;
+    div(phi,omega)  bounded Gauss limitedLinear 1;
+
+    div((nuEff*dev2(T(grad(U))))) Gauss linear;
+}
+
+laplacianSchemes
+{
+    default         Gauss linear limited 0.5;
+}
+
+interpolationSchemes
+{
+    default         linear;
+}
+
+snGradSchemes
+{
+    default         limited 0.5;
+}
+
+wallDist
+{
+    method          meshWave;
+}

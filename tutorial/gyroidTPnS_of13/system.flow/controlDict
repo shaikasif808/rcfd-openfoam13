@@ -1,0 +1,90 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      controlDict;
+}
+// Job 1: steady flow in OpenFOAM-13 (foamRun, solver module incompressibleFluid), settings of
+// system/controlDict of the v2406 case (simpleFoam).
+
+solver          incompressibleFluid;
+
+startFrom       latestTime;     // a job submitted again continues from the last written iteration
+startTime       0;
+
+stopAt          endTime;
+endTime         20000;          // iterations; the run stops earlier at residualControl (fvSolution)
+deltaT          1;
+
+writeControl    timeStep;
+writeInterval   250;
+purgeWrite      2;              // keeps the last two states of a job: about 8 GB each
+
+writeFormat     binary;
+writePrecision  8;
+writeCompression off;
+
+timeFormat      general;
+timePrecision   8;
+
+runTimeModifiable yes;          // the job script sets stopAt writeNow shortly before its time limit
+
+functions
+{
+    // first-order schemes for the first 200 iterations, then second order (as in the v2406 case)
+    fileUpdate1
+    {
+        type            timeActivatedFileUpdate;
+        libs            ("libutilityFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   1;
+        fileToUpdate    "$FOAM_CASE/system/fvSchemes";
+        fileVsTime
+        (
+            (-1  "$FOAM_CASE/system/fvSchemes_1")
+            (200 "$FOAM_CASE/system/fvSchemes_2")
+        );
+    }
+
+    // mean kinematic pressure p/rho [m2/s2] at the inlet patch, every iteration
+    #includeFunc patchAverage(patch=inletPipe, fields=(p))
+
+    // largest velocity magnitude in the mesh
+    #includeFunc cellMaxMag(fields=(U))
+
+    // mean p/rho on the planes z = 0 and z = 0.1 m (pressureInletStructure and
+    // pressureOutletStructure of the v2406 case), every 10 iterations
+    pressureInletStructure
+    {
+        type            surfaceFieldValue;
+        libs            ("libfieldFunctionObjects.so");
+        writeControl    timeStep;
+        writeInterval   10;
+        writeFields     no;
+        log             no;
+        select          sampledSurface;
+        sampledSurface
+        {
+            type            cutPlane;
+            planeType       pointAndNormal;
+            point           (0 0 0);
+            normal          (0 0 1);
+            interpolate     false;
+        }
+        operation       areaAverage;
+        fields          (p);
+    }
+
+    pressureOutletStructure
+    {
+        $pressureInletStructure;
+        sampledSurface
+        {
+            type            cutPlane;
+            planeType       pointAndNormal;
+            point           (0 0 0.1);
+            normal          (0 0 1);
+            interpolate     false;
+        }
+    }
+}

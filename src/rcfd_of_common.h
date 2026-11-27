@@ -725,9 +725,41 @@ static void of_read_topo(of_topo_t *T)
  * counted here */
 static int of_n_images = 0;
 
+/* Arrays over the cells of the whole mesh are worked through in blocks of OF_GID_CHUNK global
+ * cell numbers (r8): a rank then never holds more than a block of them. With 100 million cells
+ * the whole arrays took 8 GB on every rank. of_order_by_gid lists local cell indices i0 .. i1 - 1
+ * by rising global number. */
+#define OF_GID_CHUNK (1 << 20)
+
+static const int *of_sort_gid = NULL;
+
+static int of_cmp_gid(const void *a, const void *b)
+{
+    int ga = of_sort_gid[*(const int*)a], gb = of_sort_gid[*(const int*)b];
+
+    return (ga > gb) - (ga < gb);
+}
+
+static int *of_order_by_gid(const int *gid, int i0, int i1)
+{
+    int n = (i1 > i0) ? i1 - i0 : 0, k;
+    int *order = (int*)malloc((size_t)(n > 0 ? n : 1) * sizeof(int));
+
+    if(order == NULL) of_abort("out of memory (cell order)");
+
+    for(k = 0; k < n; k++) order[k] = i0 + k;
+
+    of_sort_gid = gid;
+
+    qsort(order, (size_t)n, sizeof(int), of_cmp_gid);
+
+    return order;
+}
+
 static void of_check_topo_global(const of_topo_t *T)
 {
-    int     *own_local, *own_global, i, bad = 0, g_bad = 0;
+    int     *own_local, *own_global, *ord_own, *ord_cor, i, m, io = 0, ic = 0, bad = 0, g_bad = 0;
+    int     n_own = T->n_int - of_n_images, n_cor = T->n_cells - T->n_int, g0;
     long long n_int_sum = 0, n_int = T->n_int - of_n_images;
 
     MPI_Allreduce(&n_int, &n_int_sum, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
@@ -735,28 +767,43 @@ static void of_check_topo_global(const of_topo_t *T)
     if(n_int_sum != (long long)of_n_cells_global)
         of_abort("the internal cells of all ranks add up to %lld, data/topo/meta.txt says %d cells", n_int_sum, of_n_cells_global);
 
+    ord_own = of_order_by_gid(T->gid, 0, n_own);
+    ord_cor = of_order_by_gid(T->gid, T->n_int, T->n_cells);
+
+    for(i = 1; i < n_own; i++){
+
+        if(T->gid[ord_own[i]] == T->gid[ord_own[i - 1]])
+            of_abort("gid_%d.bin: global cell %d appears twice among the internal cells", of_rank, T->gid[ord_own[i]]);
+    }
+
     /* owner rank + 1 of every global cell (0 = nobody, sum over ranks detects double ownership) */
-    own_local  = (int*)calloc((size_t)of_n_cells_global, sizeof(int));
-    own_global = (int*)calloc((size_t)of_n_cells_global, sizeof(int));
+    own_local  = (int*)calloc((size_t)OF_GID_CHUNK, sizeof(int));
+    own_global = (int*)calloc((size_t)OF_GID_CHUNK, sizeof(int));
 
     if(own_local == NULL || own_global == NULL) of_abort("out of memory (ownership check)");
 
-    for(i = 0; i < T->n_int - of_n_images; i++){
+    for(g0 = 0; g0 < of_n_cells_global; g0 += m){
 
-        if(own_local[T->gid[i]] != 0) of_abort("gid_%d.bin: global cell %d appears twice among the internal cells", of_rank, T->gid[i]);
+        m = (of_n_cells_global - g0 < OF_GID_CHUNK) ? of_n_cells_global - g0 : OF_GID_CHUNK;
 
-        own_local[T->gid[i]] = of_rank + 1;
+        memset(own_local, 0, (size_t)m * sizeof(int));
+
+        while(io < n_own && T->gid[ord_own[io]] < g0 + m){ own_local[T->gid[ord_own[io]] - g0] = of_rank + 1; io++; }
+
+        MPI_Allreduce(own_local, own_global, m, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
+
+        /* with n_int_sum == n_global, a cell owned twice implies a cell owned by nobody */
+        for(i = 0; i < m; i++){ if(own_global[i] == 0) bad++; }
+
+        while(ic < n_cor && T->gid[ord_cor[ic]] < g0 + m){
+
+            if(own_global[T->gid[ord_cor[ic]] - g0] != T->host[ord_cor[ic]] + 1) bad++;
+
+            ic++;
+        }
     }
 
-    MPI_Allreduce(own_local, own_global, of_n_cells_global, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
-
-    /* with n_int_sum == n_global, a cell owned twice implies a cell owned by nobody */
-    for(i = 0; i < of_n_cells_global; i++){ if(own_global[i] == 0) bad++; }
-
-    for(i = T->n_int; i < T->n_cells; i++){
-
-        if(own_global[T->gid[i]] != T->host[i] + 1) bad++;
-    }
+    free(ord_own); free(ord_cor);
 
     MPI_Allreduce(&bad, &g_bad, 1, MPI_INT, MPI_SUM, MPI_COMM_WORLD);
 

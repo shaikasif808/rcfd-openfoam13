@@ -1,0 +1,11 @@
+FoamFile
+{
+    format      ascii;
+    class       dictionary;
+    object      decomposeParDict;
+}
+// 128 processes: 4 nodes of 32. The recording (job 2) and the rCFD run use the same number.
+
+numberOfSubdomains 128;
+
+method          scotch;
